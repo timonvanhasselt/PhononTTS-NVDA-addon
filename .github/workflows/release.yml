@@ -96,10 +96,15 @@ jobs:
           Copy-Item 'xn-ptts/LICENSE-MIT' 'doc/licenses/xn-ptts-LICENSE-MIT.txt' -Force
 
           $cargoRegistry = Join-Path $env:USERPROFILE '.cargo/registry/src'
+          if (-not (Test-Path -LiteralPath $cargoRegistry)) {
+            throw "Cargo registry niet gevonden: $cargoRegistry"
+          }
+
           $libsonicDir = Get-ChildItem -LiteralPath $cargoRegistry -Directory -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -eq 'libsonic-0.1.1' } |
             Select-Object -First 1
           if (-not $libsonicDir) { throw 'Bronmap van libsonic 0.1.1 niet gevonden in de Cargo-cache.' }
+
           foreach ($noticeName in @('LICENSE', 'NOTICE')) {
             $noticePath = Join-Path $libsonicDir.FullName $noticeName
             if (Test-Path -LiteralPath $noticePath) {
@@ -110,23 +115,74 @@ jobs:
           cargo install --locked --features cli cargo-about --version 0.9.3
           if ($LASTEXITCODE -ne 0) { throw 'Installeren van cargo-about is mislukt.' }
 
-          Push-Location 'xn-ptts/ptts-ffi'
+          # Use a known, explicit template instead of relying on cargo-about init
+          # to place about.hbs in a particular Cargo workspace directory.
+          $template = Join-Path $env:RUNNER_TEMP 'phonon-third-party-licenses.hbs'
+          $templateContent = @'
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>PhononTTS third-party Rust licenses</title>
+            <style>
+              body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
+              pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f5f5f5; padding: 1rem; border-radius: .4rem; }
+              section { border-top: 1px solid #ccc; margin-top: 2rem; padding-top: 1rem; }
+              @media (prefers-color-scheme: dark) { body { background: #222; color: #eee; } pre { background: #333; } a { color: #8cf; } }
+            </style>
+          </head>
+          <body>
+            <h1>PhononTTS third-party Rust licenses</h1>
+            <p>This report lists the licenses detected by cargo-about for the Windows x86_64-pc-windows-msvc dependency graph of ptts-ffi.</p>
+            <h2>License overview</h2>
+            <ul>
+            {{#each overview}}
+              <li>{{name}} ({{id}}): {{count}} package(s)</li>
+            {{/each}}
+            </ul>
+            <h2>License texts and packages</h2>
+            {{#each licenses}}
+            <section>
+              <h3>{{name}} ({{id}})</h3>
+              <h4>Used by</h4>
+              <ul>
+              {{#each used_by}}
+                <li>
+                  {{#if crate.repository}}
+                    <a href="{{crate.repository}}">{{crate.name}} {{crate.version}}</a>
+                  {{else}}
+                    <a href="https://crates.io/crates/{{crate.name}}">{{crate.name}} {{crate.version}}</a>
+                  {{/if}}
+                </li>
+              {{/each}}
+              </ul>
+              <h4>License text</h4>
+              <pre>{{text}}</pre>
+            </section>
+            {{/each}}
+          </body>
+          </html>
+          '@
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText($template, $templateContent, $utf8NoBom)
+
+          $config = Join-Path $env:GITHUB_WORKSPACE 'cargo-about.toml'
+          if (-not (Test-Path -LiteralPath $config)) {
+            throw "Vaste cargo-about-configuratie ontbreekt: $config"
+          }
+
+          $report = Join-Path $env:GITHUB_WORKSPACE 'doc/Rust-dependency-licenses.html'
+          Push-Location (Join-Path $env:GITHUB_WORKSPACE 'xn-ptts/ptts-ffi')
           try {
-            # Generates the Handlebars template. The generated about.toml is
-            # intentionally NOT used; the repository-level policy below is.
-            cargo about init
-            if ($LASTEXITCODE -ne 0) { throw 'Initialiseren van cargo-about is mislukt.' }
-
-            $config = Join-Path $env:GITHUB_WORKSPACE 'cargo-about.toml'
-            if (-not (Test-Path -LiteralPath $config)) {
-              throw "Vaste cargo-about-configuratie ontbreekt: $config"
-            }
-
-            $report = Join-Path $env:GITHUB_WORKSPACE 'doc/Rust-dependency-licenses.html'
-            cargo about generate --locked -c $config -o $report about.hbs
+            cargo about generate --locked -c $config -o $report $template
             if ($LASTEXITCODE -ne 0) { throw 'Genereren van het Rust-licentierapport is mislukt.' }
           }
           finally { Pop-Location }
+
+          if (-not (Test-Path -LiteralPath $report)) { throw "Licentierapport niet aangemaakt: $report" }
+          if ((Get-Item -LiteralPath $report).Length -eq 0) { throw 'Het gegenereerde licentierapport is leeg.' }
+          Write-Host "Licentierapport aangemaakt: $report"
 
       - name: Package NVDA add-on (always exclude model files)
         id: package
@@ -137,8 +193,12 @@ jobs:
             if (-not (Test-Path -LiteralPath $required)) { throw "Vereist onderdeel ontbreekt: $required" }
           }
 
+          foreach ($binary in @('synthDrivers/phonon.py', 'synthDrivers/ptts_host.exe', 'synthDrivers/ptts_ffi.dll')) {
+            if (-not (Test-Path -LiteralPath $binary)) { throw "Vereist add-onbestand ontbreekt: $binary" }
+          }
+
           $stage = Join-Path $env:RUNNER_TEMP 'phonon-addon-package'
-          if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $stage 'synthDrivers') | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $stage 'doc') | Out-Null
