@@ -28,6 +28,8 @@ from synthDriverHandler import (
     synthIndexReached,
 )
 
+VERSION = "0.8.2"
+
 SAMPLE_RATE = 24000
 # "Bestand 1 van 3": de positie apart laten uitspreken, dan herhaalt het model minder.
 POSITION = re.compile(r"^(.*?\S)\s+(\d{1,3}\s+van\s+\d{1,3})\W*$", re.DOTALL)
