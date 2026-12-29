@@ -37,6 +37,19 @@ The model licence applies to the downloaded model assets, including the GGUF wei
 
 The model licence does **not** change the licence of the independently distributed NVDA driver or Rust runtime code. Conversely, the code licences do not grant rights to use the model commercially.
 
+## Rust dependencies identified by the Windows x64 dependency graph
+
+The current Windows x64 `ptts-ffi` dependency graph reports these additional third-party licence families and packages:
+
+- `colored` 3.1.1 — MPL-2.0 ([crate source](https://crates.io/crates/colored/3.1.1)).
+- `option-ext` 0.2.0 — MPL-2.0 ([crate source](https://crates.io/crates/option-ext/0.2.0)).
+- `symphonia` 0.5.5 and the Symphonia component crates shown in the generated report — MPL-2.0 ([crate source](https://crates.io/crates/symphonia/0.5.5)). The exact component packages and versions are listed in `Cargo.lock` and `Rust-dependency-licenses.html`.
+- `git-version` 0.3.9 and `git-version-macro` 0.3.9 — BSD-2-Clause ([git-version source](https://crates.io/crates/git-version/0.3.9), [git-version-macro source](https://crates.io/crates/git-version-macro/0.3.9)).
+
+The MPL-2.0 and BSD-2-Clause identifiers are accepted by `cargo-about` so the report can be generated; accepting them does not change or replace those crates' licences and does not relicense this project. Preserve the copyright and licence notices. MPL-2.0 has source-availability and notice conditions for covered software distributed in executable form; the corresponding crate source is available from the linked crates.io package pages at the versions pinned by `Cargo.lock`. BSD-2-Clause requires the copyright notice, conditions, and disclaimer to be retained in source distributions and reproduced in documentation or other materials accompanying binary distributions.
+
+Review the generated dependency report and exact crate sources/versions whenever `Cargo.lock` changes. This notice is an inventory aid, not legal advice.
+
 ## Transitive Rust dependencies
 
 `Cargo.lock` pins the concrete crate versions used to build `ptts-ffi`. The release workflow runs `cargo-about` against the `ptts-ffi` dependency graph and includes the resulting `Rust-dependency-licenses.html` in the add-on's `doc/` folder. That generated report is the version-specific inventory of transitive Rust crate licences for that build. Review it for every release; do not assume that future dependency updates keep the same licence inventory.

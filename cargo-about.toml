@@ -1,16 +1,13 @@
 # License policy for the Windows x64 PhononTTS native build.
-# Based on the upstream cargo-about configuration:
-# https://github.com/EmbarkStudios/cargo-about/blob/main/about.toml
-#
-# Keep this list explicit. Do not add a license without checking the
-# corresponding dependency's license terms and documenting it in
-# THIRD_PARTY_NOTICES.md.
+# Keep this list explicit and review changes to this list.
 
 accepted = [
     "Apache-2.0",
     "MIT",
     "BSD-3-Clause",
+    "BSD-2-Clause",
     "ISC",
+    "MPL-2.0",
     "Unicode-3.0",
     "Zlib",
     "CDLA-Permissive-2.0",
@@ -24,25 +21,6 @@ ignore-build-dependencies = false
 ignore-dev-dependencies = false
 ignore-transitive-dependencies = false
 
-# Some crates need explicit license metadata clarifications. These entries
-# mirror the upstream cargo-about defaults and are tied to the published
-# license-file checksum where applicable.
-[codespan.clarify]
-license = "Apache-2.0"
-
-[[codespan.clarify.git]]
-path = "LICENSE"
-checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
-
-[codespan-reporting.clarify]
-license = "Apache-2.0"
-
-[[codespan-reporting.clarify.git]]
-path = "LICENSE"
-checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
-
-[ring]
-accepted = ["OpenSSL"]
-
+# unicode-ident declares Unicode data files under Unicode-DFS-2016.
 [unicode-ident]
 accepted = ["Unicode-DFS-2016"]
