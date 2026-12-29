@@ -4,13 +4,16 @@ on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
   workflow_dispatch:
 
+# Releases are created by this workflow after a successful build when
+# manifest.ini contains a version newer than the latest published stable release.
 permissions:
-  actions: read
   contents: write
+
+concurrency:
+  group: phonon-nvda-main
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -20,6 +23,70 @@ jobs:
     steps:
       - name: Checkout NVDA add-on repository
         uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Read add-on version and decide whether to publish a release
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $manifestText = Get-Content -LiteralPath 'manifest.ini' -Raw
+          $manifestPattern = "(?im)^\s*version\s*=\s*['""]?(?<version>\d+\.\d+\.\d+)['""]?\s*$"
+          $manifestMatch = [regex]::Match($manifestText, $manifestPattern)
+          if (-not $manifestMatch.Success) {
+            throw 'Geen geldig versienummer (bijv. 0.8.2) gevonden bij version in manifest.ini.'
+          }
+          $addonVersion = $manifestMatch.Groups['version'].Value
+
+          $driverText = Get-Content -LiteralPath 'synthDrivers/phonon.py' -Raw
+          $driverPattern = "(?m)^\s*VERSION\s*=\s*['""](?<version>\d+\.\d+\.\d+)['""]\s*$"
+          $driverMatch = [regex]::Match($driverText, $driverPattern)
+          if (-not $driverMatch.Success) {
+            throw 'Geen geldig VERSION = "x.y.z" gevonden in synthDrivers/phonon.py.'
+          }
+          $driverVersion = $driverMatch.Groups['version'].Value
+          if ($driverVersion -ne $addonVersion) {
+            throw "Versies komen niet overeen: manifest.ini=$addonVersion, phonon.py=$driverVersion. Werk beide bestanden bij."
+          }
+
+          # Query published GitHub Releases (not tags). This also recovers cleanly
+          # if a previous attempt created a tag but failed before publishing its release.
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $releasesUri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
+          $publishedReleases = @(Invoke-RestMethod -Method Get -Uri $releasesUri -Headers $headers)
+          $stableReleases = @(
+            $publishedReleases |
+              Where-Object { $_.tag_name -match '^v\d+\.\d+\.\d+$' }
+          )
+          $latestRelease = $stableReleases |
+            Sort-Object { [version]($_.tag_name.Substring(1)) } -Descending |
+            Select-Object -First 1
+
+          $shouldRelease = $true
+          if ($null -ne $latestRelease) {
+            $latestVersion = [version]($latestRelease.tag_name.Substring(1))
+            $currentVersion = [version]$addonVersion
+            if ($currentVersion -le $latestVersion) {
+              $shouldRelease = $false
+              Write-Host "Geen nieuwe release: huidige versie $addonVersion; nieuwste gepubliceerde versie $($latestRelease.tag_name)."
+            }
+          } else {
+            Write-Host "Nog geen stabiele release gevonden. De eerste succesvolle build publiceert v$addonVersion."
+          }
+
+          "addon_version=$addonVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "release_tag=v$addonVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "should_release=$($shouldRelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "PhononTTS-versie: $addonVersion"
+          Write-Host "Release publiceren: $shouldRelease"
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -187,6 +254,8 @@ jobs:
       - name: Package NVDA add-on (always exclude model files)
         id: package
         shell: pwsh
+        env:
+          ADDON_VERSION: ${{ steps.version.outputs.addon_version }}
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($required in @('manifest.ini', 'synthDrivers', 'doc', 'LICENSE', 'LICENSES', 'THIRD_PARTY_NOTICES.md')) {
@@ -221,12 +290,7 @@ jobs:
           }
           Copy-Item 'THIRD_PARTY_NOTICES.md' (Join-Path $stage 'doc/THIRD_PARTY_NOTICES.md') -Force
 
-          $versionLabel = $env:GITHUB_REF_NAME -replace '[^A-Za-z0-9._-]', '-'
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $packageName = "phononTTS-$versionLabel.nvda-addon"
-          } else {
-            $packageName = 'phononTTS.nvda-addon'
-          }
+          $packageName = "phononTTS-v$env:ADDON_VERSION.nvda-addon"
           $zipName = "$packageName.zip"
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipName -Force
           Move-Item -LiteralPath $zipName -Destination $packageName -Force
@@ -248,13 +312,21 @@ jobs:
       - name: Upload add-on as a build artifact
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: phononTTS-nvda-addon
+          name: phononTTS-v${{ steps.version.outputs.addon_version }}
           path: ${{ steps.package.outputs.package_file }}
           archive: false
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release when manifest version is new
+        if: steps.version.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v3.1.1
         with:
+          tag_name: ${{ steps.version.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: PhononTTS ${{ steps.version.outputs.release_tag }}
           files: ${{ steps.package.outputs.package_file }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          make_latest: true
+          fail_on_unmatched_files: true
