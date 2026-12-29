@@ -5,6 +5,7 @@ nooit zelf op een pipe en wacht nooit op de engine: hij zet alleen iets in een w
 Crasht of hangt de engine, dan wordt het proces gestopt en opnieuw gestart.
 """
 import glob
+import array
 import itertools
 import os
 import queue
@@ -12,10 +13,8 @@ import re
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-import wave
 
 import config
 import nvwave
@@ -30,10 +29,8 @@ from synthDriverHandler import (
 )
 
 SAMPLE_RATE = 24000
-VERSION = "0.8.1"
 # "Bestand 1 van 3": de positie apart laten uitspreken, dan herhaalt het model minder.
 POSITION = re.compile(r"^(.*?\S)\s+(\d{1,3}\s+van\s+\d{1,3})\W*$", re.DOTALL)
-DEBUG_DIR = os.path.join(tempfile.gettempdir(), "phonon_debug")
 SILENCE = b"\0" * 480  # 10 ms
 LOAD_TIMEOUT = 30.0  # seconden voor het laden van het model
 STALL_TIMEOUT = 8.0  # seconden zonder enig teken van leven tijdens het spreken
@@ -83,6 +80,80 @@ def _speakable(text):
         return LETTERS[text.lower()]
     # Ook in langere meldingen: menu's sluiten af met "1 van 3".
     return NUMBER.sub(lambda m: _number_word(int(m.group())), text)
+
+
+SINGLE = re.compile(r"^(\d{1,3}|[A-Za-z])[.)]?$")
+
+
+# Maximale duur in ms op 1x van de cijferwoorden: de langst gemeten uitspraak plus 90 ms.
+MAX_MS = dict(enumerate((500, 450, 470, 420, 530, 610, 580, 600, 450, 600, 420, 500, 660)))
+
+
+# Getallen van één lettergreep: zakt het geluid weg en zwelt het daarna weer aan,
+# dan is dat een herhaling ("vier vier"), ook als er geen pauze tussen zit.
+ONE_SYLLABLE = {0, 1, 2, 3, 4, 5, 10, 11}
+
+
+class _OneWord:
+    """Laat bij een los cijfer of letter alleen het eerste woord door.
+
+    Stopt na een pauze, en bij 0-12 en letters ook na een maximale duur.
+    """
+
+    def __init__(self, token, speed, volume):
+        if not token.isdigit():
+            pause_ms, max_ms = 200, 1000  # sommige letternamen hebben zelf een pauze
+            number = None
+        else:
+            number = int(token)
+            pause_ms, max_ms = (70, MAX_MS[number]) if number in MAX_MS else (120, None)
+        per_ms = SAMPLE_RATE // 1000
+        self.loud = max(1.0, 400 * volume)
+        self.max_pause = int(max(50, pause_ms / speed) * per_ms)
+        self.max_length = int((max_ms / speed + 20) * per_ms) if max_ms else None
+        self.watch_dip = number in ONE_SYLLABLE
+        self.peak = 0
+        self.sustained = 0  # hoe lang de klinker al klinkt
+        self.min_vowel = int(120 / speed * per_ms)  # een plof ("t") is korter
+        self.dipped = False
+        # Onder dit niveau telt een piek nog niet als klinker.
+        self.vowel = 3000 * volume
+        self.length = self.pause = 0
+        self.started = self.done = False
+
+    def filter(self, payload):
+        samples = array.array("h", payload)
+        keep = 0
+        step = SAMPLE_RATE // 100  # 10 ms
+        for i in range(0, len(samples), step):
+            if self.done:
+                break
+            window = samples[i : i + step]
+            level = max(map(abs, window))
+            loud = level > self.loud
+            if self.watch_dip:
+                if self.dipped and level > 0.3 * self.peak:
+                    self.done = True
+                    break  # hier begint de herhaling
+                self.peak = max(self.peak, level)
+                if level > self.vowel and level > 0.4 * self.peak:
+                    self.sustained += len(window)
+                if self.sustained >= self.min_vowel and level < 0.15 * self.peak:
+                    self.dipped = True
+            self.started = self.started or loud
+            if self.started:
+                self.length += len(window)
+                self.pause = 0 if loud else self.pause + len(window)
+                self.done = self.pause >= self.max_pause or (
+                    self.max_length is not None and self.length >= self.max_length
+                )
+            keep = i + len(window)
+        if self.done:
+            # De laatste 10 ms uitfaden, zodat het knippen niet tikt.
+            fade = min(step, keep)
+            for n in range(fade):
+                samples[keep - fade + n] = samples[keep - fade + n] * (fade - n) // fade
+        return samples[:keep].tobytes()
 
 
 class _Host:
@@ -187,9 +258,6 @@ class SynthDriver(BaseSynthDriver):
         self._request_ids = itertools.count(1)
         self._last_id = 0
         self._failures = []
-        self._timings_left = 20
-        self._reports_left = 40  # meldingen met "van" die voor diagnose worden vastgelegd
-        log.info(f"Phonon-driver {VERSION} geladen")
         self._alive = True
         # Nu al starten, zodat het model geladen is bij de eerste zin. Popen wacht niet op het laden.
         self._host = _Host(self._exe, self._model_dir)
@@ -202,8 +270,6 @@ class SynthDriver(BaseSynthDriver):
         # Splits alleen op een index die na een zinseinde komt; anders hoor je een knip in de zin.
         segments = []
         text, indexes = "", []
-        if self._reports_left and any(isinstance(i, str) and " van " in i for i in speechSequence):
-            log.info(f"Phonon ontvangen: {speechSequence!r}")
         for item in speechSequence:
             if isinstance(item, str):
                 # Twee losse velden niet tot "Bestand1" aan elkaar plakken.
@@ -316,6 +382,7 @@ class SynthDriver(BaseSynthDriver):
                 self._host_failed()
                 return False
 
+        single = SINGLE.match(text)
         text = _speakable(text)
         voice = self._voice.encode("utf-8")
         speed = self._speed()
@@ -337,7 +404,7 @@ class SynthDriver(BaseSynthDriver):
             )
 
         fed = False
-        record = [] if self._reports_left and " van " in f" {text} " else None
+        one_word = _OneWord(single[1], speed, self._volume / 100.0) if single else None
         while True:
             message = self._next_message(generation, host, STALL_TIMEOUT)
             if message is None:
@@ -351,10 +418,6 @@ class SynthDriver(BaseSynthDriver):
             if message_id != request_id:
                 continue  # restje van een afgebroken opdracht
             if kind == b"D":
-                if self._timings_left and len(payload) == 4 and fed:
-                    self._timings_left -= 1
-                    ms = struct.unpack("<I", payload)[0]
-                    log.info(f"Phonon: eerste audio na {ms} ms ({len(text)} tekens)")
                 if held:
                     self._player.feed(held)
                     fed = True
@@ -363,14 +426,14 @@ class SynthDriver(BaseSynthDriver):
                         return False
                 if speed > 2.5 and long_text and not self._paused:
                     self._tune_buffer(speed, gap * 1000)
-                if record is not None:
-                    self._report(text, speed, b"".join(record))
                 return True
             if kind == b"E":
                 log.error(f"Phonon: {payload.decode('utf-8', 'replace')}")
             elif kind == b"A":
-                if record is not None:
-                    record.append(payload)
+                if one_word:
+                    payload = one_word.filter(payload)
+                    if not payload:
+                        continue
                 if need:
                     held += payload
                     if len(held) < need:
@@ -388,27 +451,9 @@ class SynthDriver(BaseSynthDriver):
                     self._player.stop()
                     return False
 
-    def _report(self, text, speed, audio):
-        """Leg vast wat de engine kreeg en teruggaf, voor het zoeken van herhalingen."""
-        self._reports_left -= 1
-        number = self._reports_left % 10
-        path = os.path.join(DEBUG_DIR, f"melding{number}.wav")
-        try:
-            os.makedirs(DEBUG_DIR, exist_ok=True)
-            with wave.open(path, "wb") as out:
-                out.setnchannels(1)
-                out.setsampwidth(2)
-                out.setframerate(SAMPLE_RATE)
-                out.writeframes(audio)
-        except OSError:
-            path = "niet opgeslagen"
-        ms = len(audio) * 1000 // (SAMPLE_RATE * 2)
-        log.info(f"Phonon gesproken: {text!r}, {ms} ms, {speed:.2f}x, stem {self._voice}, {path}")
-
     def _tune_buffer(self, speed, gap_ms):
         if gap_ms > 20:
             self._extra_ms = min(400, self._extra_ms + int(gap_ms))
-            log.info(f"Phonon: {gap_ms:.0f} ms haperingen op {speed:.1f}x, buffer nu {self._extra_ms} ms")
         else:
             self._extra_ms = max(0, self._extra_ms - 20)
 
