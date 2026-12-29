@@ -114,7 +114,7 @@ jobs:
           try {
             cargo about init
             if ($LASTEXITCODE -ne 0) { throw 'Initialiseren van cargo-about is mislukt.' }
-            cargo about generate about.hbs | Out-File -FilePath "$env:GITHUB_WORKSPACE/doc/Rust-dependency-licenses.html" -Encoding utf8
+            cargo about generate -o "$env:GITHUB_WORKSPACE/doc/Rust-dependency-licenses.html" about.hbs
             if ($LASTEXITCODE -ne 0) { throw 'Genereren van het Rust-licentierapport is mislukt.' }
           }
           finally { Pop-Location }
