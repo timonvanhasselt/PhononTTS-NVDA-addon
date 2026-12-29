@@ -107,14 +107,23 @@ jobs:
             }
           }
 
-          cargo install --locked --features cli cargo-about
+          cargo install --locked --features cli cargo-about --version 0.9.3
           if ($LASTEXITCODE -ne 0) { throw 'Installeren van cargo-about is mislukt.' }
 
           Push-Location 'xn-ptts/ptts-ffi'
           try {
+            # Generates the Handlebars template. The generated about.toml is
+            # intentionally NOT used; the repository-level policy below is.
             cargo about init
             if ($LASTEXITCODE -ne 0) { throw 'Initialiseren van cargo-about is mislukt.' }
-            cargo about generate -o "$env:GITHUB_WORKSPACE/doc/Rust-dependency-licenses.html" about.hbs
+
+            $config = Join-Path $env:GITHUB_WORKSPACE 'cargo-about.toml'
+            if (-not (Test-Path -LiteralPath $config)) {
+              throw "Vaste cargo-about-configuratie ontbreekt: $config"
+            }
+
+            $report = Join-Path $env:GITHUB_WORKSPACE 'doc/Rust-dependency-licenses.html'
+            cargo about generate --locked -c $config -o $report about.hbs
             if ($LASTEXITCODE -ne 0) { throw 'Genereren van het Rust-licentierapport is mislukt.' }
           }
           finally { Pop-Location }
@@ -142,7 +151,9 @@ jobs:
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stage 'synthDrivers') -Recurse -Force
           }
 
-          Copy-Item 'doc/*' (Join-Path $stage 'doc') -Recurse -Force
+          Get-ChildItem 'doc' -Force | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stage 'doc') -Recurse -Force
+          }
           Copy-Item 'LICENSE' (Join-Path $stage 'doc/LICENSE-GPL-2.0-or-later.txt') -Force
           New-Item -ItemType Directory -Force -Path (Join-Path $stage 'doc/licenses') | Out-Null
           Get-ChildItem 'LICENSES' -File | ForEach-Object {
@@ -151,6 +162,7 @@ jobs:
           Copy-Item 'THIRD_PARTY_NOTICES.md' (Join-Path $stage 'doc/THIRD_PARTY_NOTICES.md') -Force
 
           $versionLabel = $env:GITHUB_REF_NAME -replace '[^A-Za-z0-9._-]', '-'
+          if ([string]::IsNullOrWhiteSpace($versionLabel)) { $versionLabel = 'development' }
           $packageName = "phononTTS-$versionLabel.nvda-addon"
           $zipName = "$packageName.zip"
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipName -Force
