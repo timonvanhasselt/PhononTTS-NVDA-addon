@@ -222,8 +222,11 @@ jobs:
           Copy-Item 'THIRD_PARTY_NOTICES.md' (Join-Path $stage 'doc/THIRD_PARTY_NOTICES.md') -Force
 
           $versionLabel = $env:GITHUB_REF_NAME -replace '[^A-Za-z0-9._-]', '-'
-          if ([string]::IsNullOrWhiteSpace($versionLabel)) { $versionLabel = 'development' }
-          $packageName = "phononTTS-$versionLabel.nvda-addon"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $packageName = "phononTTS-$versionLabel.nvda-addon"
+          } else {
+            $packageName = 'phononTTS.nvda-addon'
+          }
           $zipName = "$packageName.zip"
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipName -Force
           Move-Item -LiteralPath $zipName -Destination $packageName -Force
@@ -247,6 +250,7 @@ jobs:
         with:
           name: phononTTS-nvda-addon
           path: ${{ steps.package.outputs.package_file }}
+          archive: false
           if-no-files-found: error
 
       - name: Publish GitHub Release
