@@ -1,0 +1,37 @@
+LICENTIEOVERZICHT PHONONTTS VOOR NVDA
+====================================
+
+De broncode en de gedownloade spraakmodelbestanden hebben verschillende
+licenties. De ene licentie vervangt de andere niet.
+
+1. NVDA-ADD-ONDRIVER – GPL-2.0-or-later
+   De Python-driver gebruikt NVDA-API's. De add-oncode wordt daarom onder
+   GNU GPL versie 2 of later gepubliceerd.
+
+2. PTTS_HOST.EXE – MIT
+   De afzonderlijke helperbron patches\ptts_host.rs wordt permissief onder
+   MIT gepubliceerd. De volledige MIT-tekst staat in de bronrepository.
+
+3. PTTS_FFI.DLL – APACHE-2.0
+   De Gradium xn-ptts-runtime is upstream dual-licensed MIT OR Apache-2.0.
+   Voor deze aangepaste DLL wordt de Apache-2.0-licentie gekozen, omdat de
+   geïntegreerde libsonic 0.1.1 eveneens Apache-2.0 gebruikt.
+
+4. LIBSONIC 0.1.1 – APACHE-2.0
+   Bron: https://crates.io/crates/libsonic/0.1.1
+   De licentie en eventuele NOTICE-vermeldingen moeten worden behouden.
+
+5. MODEL phonon-40m-nl – CC BY-NC 4.0
+   De modelgewichten, tokenizer en standaardstem worden niet meegeleverd.
+   Gebruikers downloaden deze zelf via Hugging Face. CC BY-NC 4.0 staat
+   commercieel gebruik niet toe. Dit is geen OSI-approved softwarelicentie.
+   Modelpagina: https://huggingface.co/gradium/phonon-40m-nl
+
+6. OVERIGE RUST-AFHANKELIJKHEDEN
+   De exacte crates en versies staan vastgelegd in Cargo.lock. Bij iedere
+   release voegt de build een automatisch gegenereerd overzicht toe als
+   Rust-dependency-licenses.html. Controleer dat rapport bij updates.
+
+De add-oncode is gratis en open source. Dat betekent niet dat het aparte
+model commercieel mag worden gebruikt: daarvoor blijft de CC BY-NC 4.0-
+modellicentie bepalend.

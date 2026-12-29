@@ -1,0 +1,184 @@
+name: Build PhononTTS NVDA Add-on
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout NVDA add-on repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Checkout pinned xn-ptts source and apply Sonic patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $commit = '87c62412e8c331d6a36c30a25387ded56353877b'
+
+          git clone https://github.com/gradium-ai/xn-ptts.git xn-ptts
+          if ($LASTEXITCODE -ne 0) { throw 'Clonen van xn-ptts is mislukt.' }
+
+          git -C xn-ptts checkout --detach $commit
+          if ($LASTEXITCODE -ne 0) { throw 'Uitchecken van de vastgepinde xn-ptts-commit is mislukt.' }
+
+          $patch = Join-Path $env:GITHUB_WORKSPACE 'patches/ptts-ffi-sonic.patch'
+          if (-not (Test-Path -LiteralPath $patch)) { throw "Patchbestand niet gevonden: $patch" }
+
+          git -C xn-ptts apply --check $patch
+          if ($LASTEXITCODE -ne 0) { throw 'De Sonic-patch past niet op de vastgepinde xn-ptts-broncode.' }
+
+          git -C xn-ptts apply $patch
+          if ($LASTEXITCODE -ne 0) { throw 'Toepassen van de Sonic-patch is mislukt.' }
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: xn-ptts
+
+      - name: Build ptts_ffi.dll (x86-64-v3, static CRT)
+        shell: pwsh
+        env:
+          RUSTFLAGS: '-C target-cpu=x86-64-v3 -C target-feature=+crt-static'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location xn-ptts
+          try {
+            cargo build --locked --release -p ptts-ffi
+            if ($LASTEXITCODE -ne 0) { throw 'Bouwen van ptts-ffi.dll is mislukt.' }
+          }
+          finally { Pop-Location }
+
+      - name: Build ptts_host.exe (x86-64-v3, static CRT)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustc --edition 2024 `
+            -C opt-level=3 `
+            -C target-cpu=x86-64-v3 `
+            -C target-feature=+crt-static `
+            patches/ptts_host.rs `
+            -o synthDrivers/ptts_host.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Bouwen van ptts_host.exe is mislukt.' }
+
+      - name: Copy FFI DLL into the NVDA add-on (unsigned test build)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dll = 'xn-ptts/target/release/ptts_ffi.dll'
+          if (-not (Test-Path -LiteralPath $dll)) { throw "DLL niet gevonden: $dll" }
+          if (-not (Test-Path -LiteralPath 'synthDrivers/ptts_host.exe')) { throw 'ptts_host.exe is niet aangemaakt.' }
+
+          Copy-Item -LiteralPath $dll -Destination 'synthDrivers/ptts_ffi.dll' -Force
+          Write-Host 'Build is bewust ongetekend; Authenticode-signing is uitgesteld.'
+
+      - name: Generate Rust dependency licence report and retain upstream notices
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          New-Item -ItemType Directory -Force -Path 'doc/licenses' | Out-Null
+          Copy-Item 'xn-ptts/LICENSE-APACHE' 'doc/licenses/xn-ptts-LICENSE-APACHE.txt' -Force
+          Copy-Item 'xn-ptts/LICENSE-MIT' 'doc/licenses/xn-ptts-LICENSE-MIT.txt' -Force
+
+          $cargoRegistry = Join-Path $env:USERPROFILE '.cargo/registry/src'
+          $libsonicDir = Get-ChildItem -LiteralPath $cargoRegistry -Directory -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq 'libsonic-0.1.1' } |
+            Select-Object -First 1
+          if (-not $libsonicDir) { throw 'Bronmap van libsonic 0.1.1 niet gevonden in de Cargo-cache.' }
+          foreach ($noticeName in @('LICENSE', 'NOTICE')) {
+            $noticePath = Join-Path $libsonicDir.FullName $noticeName
+            if (Test-Path -LiteralPath $noticePath) {
+              Copy-Item -LiteralPath $noticePath -Destination (Join-Path 'doc/licenses' "libsonic-$noticeName.txt") -Force
+            }
+          }
+
+          cargo install --locked --features cli cargo-about
+          if ($LASTEXITCODE -ne 0) { throw 'Installeren van cargo-about is mislukt.' }
+
+          Push-Location 'xn-ptts/ptts-ffi'
+          try {
+            cargo about init
+            if ($LASTEXITCODE -ne 0) { throw 'Initialiseren van cargo-about is mislukt.' }
+            cargo about generate about.hbs | Out-File -FilePath "$env:GITHUB_WORKSPACE/doc/Rust-dependency-licenses.html" -Encoding utf8
+            if ($LASTEXITCODE -ne 0) { throw 'Genereren van het Rust-licentierapport is mislukt.' }
+          }
+          finally { Pop-Location }
+
+      - name: Package NVDA add-on (always exclude model files)
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($required in @('manifest.ini', 'synthDrivers', 'doc', 'LICENSE', 'LICENSES', 'THIRD_PARTY_NOTICES.md')) {
+            if (-not (Test-Path -LiteralPath $required)) { throw "Vereist onderdeel ontbreekt: $required" }
+          }
+
+          $stage = Join-Path $env:RUNNER_TEMP 'phonon-addon-package'
+          if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'synthDrivers') | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'doc') | Out-Null
+
+          Copy-Item 'manifest.ini' $stage -Force
+
+          # Copy driver payload but never copy synthDrivers/models, even if a developer
+          # has a local gated checkpoint in the working tree.
+          Get-ChildItem 'synthDrivers' -Force | Where-Object { $_.Name -ne 'models' } | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stage 'synthDrivers') -Recurse -Force
+          }
+
+          Copy-Item 'doc/*' (Join-Path $stage 'doc') -Recurse -Force
+          Copy-Item 'LICENSE' (Join-Path $stage 'doc/LICENSE-GPL-2.0-or-later.txt') -Force
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage 'doc/licenses') | Out-Null
+          Get-ChildItem 'LICENSES' -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stage 'doc/licenses') -Force
+          }
+          Copy-Item 'THIRD_PARTY_NOTICES.md' (Join-Path $stage 'doc/THIRD_PARTY_NOTICES.md') -Force
+
+          $versionLabel = $env:GITHUB_REF_NAME -replace '[^A-Za-z0-9._-]', '-'
+          $packageName = "phononTTS-$versionLabel.nvda-addon"
+          $zipName = "$packageName.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipName -Force
+          Move-Item -LiteralPath $zipName -Destination $packageName -Force
+
+          # Defensive ZIP inspection: fail if model folders or weights slipped into the package.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Join-Path (Get-Location) $packageName))
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+            if ($entries -match '(^|/)models(/|$)|\.gguf$|\.safetensors$') {
+              throw 'Modelbestanden zijn onbedoeld in het NVDA-pakket beland.'
+            }
+          }
+          finally { $archive.Dispose() }
+
+          "package_file=$packageName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Gemaakt: $packageName"
+
+      - name: Upload add-on as a build artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: phononTTS-nvda-addon
+          path: ${{ steps.package.outputs.package_file }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3.1.1
+        with:
+          files: ${{ steps.package.outputs.package_file }}

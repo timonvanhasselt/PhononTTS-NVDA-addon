@@ -1,0 +1,214 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 6b5c4b8..67035b2 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2061,6 +2061,12 @@ dependencies = [
+  "libc",
+ ]
+ 
++[[package]]
++name = "libsonic"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "12144df92e273c46ee8e85aa84470319379d9d019db0bd490e6f77f5606e6b64"
++
+ [[package]]
+ name = "link-section"
+ version = "0.19.3"
+@@ -2895,6 +2901,7 @@ name = "ptts-ffi"
+ version = "0.10.2"
+ dependencies = [
+  "graphon",
++ "libsonic",
+  "ptts",
+  "ptts-coreml",
+  "serde_json",
+diff --git a/ptts-ffi/Cargo.toml b/ptts-ffi/Cargo.toml
+index 4821b4c..a5a53b5 100644
+--- a/ptts-ffi/Cargo.toml
++++ b/ptts-ffi/Cargo.toml
+@@ -18,6 +18,7 @@ ptts = { workspace = true, features = ["hf"] }
+ # `audio`: speech to text takes audio at another rate than the model's.
+ graphon = { path = "../graphon", features = ["audio"] }
+ serde_json = { workspace = true }
++libsonic = "0.1.1"
+ 
+ [target.'cfg(target_vendor = "apple")'.dependencies]
+ ptts-coreml = { path = "../ptts-coreml" }
+diff --git a/ptts-ffi/include/ptts.h b/ptts-ffi/include/ptts.h
+index 089cf0a..6320093 100644
+--- a/ptts-ffi/include/ptts.h
++++ b/ptts-ffi/include/ptts.h
+@@ -27,6 +27,9 @@ typedef struct {
+ /// Core ML, one or more on the CPU. Return false to stop.
+ typedef bool (*PttsFrameFn)(const float *pcm, size_t n, void *user);
+ 
++/// Callback voor 24 kHz mono 16-bit PCM-samples. Retourneer false om te stoppen.
++typedef bool (*PttsPcm16Fn)(const int16_t *pcm, size_t n, void *user);
++
+ /// Load a model. On Apple, `dir` is an exported bundle, compiled for this device first if needed
+ /// (once per install), and `unit` is PTTS_UNIT_ANE or PTTS_UNIT_CPU. Elsewhere, `dir` is a
+ /// checkpoint folder and `unit` is PTTS_UNIT_CPU. `lang` is en, fr, de, es, pt, ar, hi, ko, pl, sv,
+@@ -36,6 +39,16 @@ typedef bool (*PttsFrameFn)(const float *pcm, size_t n, void *user);
+ /// voice.
+ PttsHandle *ptts_new(const char *dir, uint32_t unit, const char *lang);
+ bool ptts_speak(PttsHandle *h, const char *text, PttsFrameFn cb, void *user, PttsResult *out);
++/// Spreek `text` uit met Sonic-snelheid en -volume en lever 16-bit PCM via `cb`.
++bool ptts_speak_pcm16(
++    PttsHandle *h,
++    const char *text,
++    float speed,
++    float volume,
++    PttsPcm16Fn cb,
++    void *user,
++    PttsResult *out
++);
+ /// NUL-separated voice names, ending in a second NUL. Borrowed.
+ const char *ptts_voices(const PttsHandle *h);
+ bool ptts_set_voice(PttsHandle *h, const char *name);
+@@ -101,4 +114,4 @@ void ptts_stt_session_free(PttsSttSession *s);
+ /// Sessions started on the model stay valid until they are freed.
+ void ptts_stt_free(PttsStt *h);
+ 
+-#endif
++#endif
+\ No newline at end of file
+diff --git a/ptts-ffi/src/lib.rs b/ptts-ffi/src/lib.rs
+index bf2531f..5daf038 100644
+--- a/ptts-ffi/src/lib.rs
++++ b/ptts-ffi/src/lib.rs
+@@ -18,6 +18,8 @@ use std::ffi::{CStr, CString, c_char, c_void};
+ use std::panic::{AssertUnwindSafe, catch_unwind};
+ use std::path::Path;
+ 
++use libsonic::SonicStream;
++
+ #[cfg(target_vendor = "apple")]
+ mod coreml;
+ #[cfg(target_vendor = "apple")]
+@@ -57,6 +59,9 @@ pub struct PttsResult {
+ /// `ptts_speak` returns normally with what was produced.
+ pub type PttsFrameFn = extern "C" fn(*const f32, usize, *mut c_void) -> bool;
+ 
++/// Callback type voor 16-bit PCM samples: bool (*PttsPcm16Fn)(const int16_t *pcm, size_t n, void *user)
++pub type PttsPcm16Fn = extern "C" fn(pcm: *const i16, n: usize, user: *mut c_void) -> bool;
++
+ thread_local! {
+     /// The last `ptts_new` failure on this thread. Thread-local, so a failure elsewhere cannot
+     /// free the string a caller is still reading.
+@@ -165,6 +170,108 @@ pub unsafe extern "C" fn ptts_speak(
+     }
+ }
+ 
++/// Spreek `text` uit en lever 24 kHz mono int16 PCM-samples via `cb`, met snelheid en volume via libsonic.
++/// `out` bevat de timing-gegevens van de engine. Retourneert false bij een fout; zie `ptts_last_error`.
++///
++/// # Safety
++/// `h` moet van `ptts_new` komen; `text` moet NUL-terminated UTF-8 zijn; `cb` moet geldig zijn
++/// tijdens de aanroep; `out` moet beschrijfbaar zijn (of NULL).
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn ptts_speak_pcm16(
++    h: *mut PttsHandle,
++    text: *const c_char,
++    speed: f32,
++    volume: f32,
++    cb: Option<PttsPcm16Fn>,
++    user: *mut c_void,
++    out: *mut PttsResult,
++) -> bool {
++    let Some(h) = (unsafe { h.as_mut() }) else {
++        return false;
++    };
++    let Some(callback) = cb else {
++        h.last_error = Some(c_string("callback must not be null"));
++        return false;
++    };
++    if text.is_null() {
++        h.last_error = Some(c_string("text must not be null"));
++        return false;
++    }
++
++    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy().to_string();
++
++    let r = guarded(|| {
++        // Initialiseer libsonic voor 24.000 Hz, 1 kanaal (mono)
++        let mut sonic = SonicStream::new(24_000, 1).map_err(|e| format!("libsonic error: {e:?}"))?;
++        sonic.set_speed(speed.clamp(0.5, 6.0));
++        sonic.set_volume(volume.clamp(0.0, 2.0));
++
++        let mut out_i16 = Vec::<i16>::with_capacity(4096);
++        let mut aborted = false;
++
++        let res = h.engine.speak(&text, &mut |frame_f32: &[f32]| {
++            if aborted {
++                return false;
++            }
++
++            // 1. Voer f32-samples direct in libsonic (past spreeksnelheid aan zonder toonhoogte te veranderen)
++            sonic.write_f32(frame_f32);
++
++            // 2. Lees verwerkte f32-samples uit en converteer naar i16 voor NVDA
++            let frames = sonic.available_frames();
++            if frames > 0 {
++                let out_f32 = sonic.read_f32(frames);
++                if !out_f32.is_empty() {
++                    out_i16.clear();
++                    out_i16.extend(
++                        out_f32
++                            .iter()
++                            .map(|&s| (s * 32767.0).clamp(-32768.0, 32767.0) as i16),
++                    );
++                    if !callback(out_i16.as_ptr(), out_i16.len(), user) {
++                        aborted = true;
++                        return false;
++                    }
++                }
++            }
++            true
++        })?;
++
++        // Flush het laatste restje audio uit de libsonic-buffer als er niet is afgebroken
++        if !aborted {
++            sonic.flush();
++            let frames = sonic.available_frames();
++            if frames > 0 {
++                let out_f32 = sonic.read_f32(frames);
++                if !out_f32.is_empty() {
++                    out_i16.clear();
++                    out_i16.extend(
++                        out_f32
++                            .iter()
++                            .map(|&s| (s * 32767.0).clamp(-32768.0, 32767.0) as i16),
++                    );
++                    let _ = callback(out_i16.as_ptr(), out_i16.len(), user);
++                }
++            }
++        }
++
++        Ok(res)
++    });
++
++    match r {
++        Ok(res) => {
++            if !out.is_null() {
++                unsafe { *out = res };
++            }
++            true
++        }
++        Err(e) => {
++            h.last_error = Some(c_string(&e));
++            false
++        }
++    }
++}
++
+ /// Voice names, sorted, as one NUL-separated block ending in a second NUL. Borrowed.
+ ///
+ /// # Safety
+@@ -333,4 +440,4 @@ mod tests {
+         assert!(check_temperature(f32::NAN).is_err());
+         assert!(check_temperature(f32::INFINITY).is_err());
+     }
+-}
++}
+\ No newline at end of file

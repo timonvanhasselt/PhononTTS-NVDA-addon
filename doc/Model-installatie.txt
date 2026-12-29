@@ -1,0 +1,71 @@
+PHONONTTS VOOR NVDA – HANDMATIGE MODELINSTALLATIE
+=================================================
+
+De NVDA-add-on bevat bewust GEEN spraakmodel. Het Nederlandse Phonon 40M-model
+is gated en heeft eigen gebruiksvoorwaarden. Iedere gebruiker downloadt het
+model zelf via Hugging Face en accepteert daar persoonlijk de toegangs- en
+licentievoorwaarden.
+
+MODELREPOSITORY
+---------------
+https://huggingface.co/gradium/phonon-40m-nl/tree/main
+
+TOEGANG TOT HET MODEL
+---------------------
+1. Meld je aan bij Hugging Face of maak een account aan.
+2. Open de modelpagina hierboven.
+3. Vraag toegang aan of accepteer de getoonde voorwaarden.
+4. Open daarna 'Files and versions'.
+5. Download de bestanden uit de lijst hieronder.
+
+BESTANDEN
+---------
+VERPLICHT:
+  config.json
+  tokenizer.json
+  model.q8.gguf
+
+AANBEVOLEN:
+  default-voice.safetensors
+
+De NVDA-driver gebruikt de Q8 GGUF-gewichten. Download voor deze installatie
+niet ook model.safetensors of model.q4k.gguf. generation_config.json,
+processor_config.json, tokenizer.model, tokenizer_config.json en
+tokenizer.5.0.0.json zijn voor deze FFI-checkpointindeling niet nodig.
+
+WAAR PLAATS JE DE BESTANDEN?
+----------------------------
+De huidige phonon.py bepaalt het modelpad relatief aan de map synthDrivers.
+Maak daarom de volgende map in de geïnstalleerde add-on:
+
+  synthDrivers\models\phonon-40m-nl\
+
+Plaats de gedownloade bestanden daarin. De volledige structuur wordt:
+
+  phononTTS\
+    manifest.ini
+    synthDrivers\
+      phonon.py
+      ptts_host.exe
+      ptts_ffi.dll
+      models\
+        phonon-40m-nl\
+          config.json
+          tokenizer.json
+          model.q8.gguf
+          default-voice.safetensors
+    doc\
+
+Let op: 'models' staat dus BINNEN 'synthDrivers', niet naast manifest.ini.
+Start NVDA opnieuw nadat je de bestanden hebt geplaatst.
+
+MODELLICENTIE EN GEBRUIK
+------------------------
+De modelrepository vermeldt CC BY-NC 4.0 voor de gewichten, tokenizer en
+stemmen. NC betekent NonCommercial: commercieel gebruik is niet toegestaan.
+Lees de voorwaarden op Hugging Face voordat je het model gebruikt:
+https://huggingface.co/gradium/phonon-40m-nl
+
+De modelbestanden worden niet door deze add-on, GitHub Actions of GitHub
+Releases gedownload, opgeslagen of meegeleverd. De gebruiker is zelf
+verantwoordelijk voor toegang en naleving van de modellicentie.

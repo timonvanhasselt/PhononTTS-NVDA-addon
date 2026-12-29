@@ -1,0 +1,13 @@
+# Gated model files: never commit or package these
+/synthDrivers/models/
+*.gguf
+*.safetensors
+
+# Locally built Windows binaries (GitHub Actions produces release copies)
+/synthDrivers/ptts_host.exe
+/synthDrivers/ptts_ffi.dll
+
+# Build/cache directories
+/xn-ptts/
+/target/
+/dist/
